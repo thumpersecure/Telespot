@@ -652,22 +652,82 @@ async def search_google_api(run, query, api_key, cse_id, num_results=10):
     return results
 
 
+def _monid_search_response(payload):
+    """Adapt Search1API results and provider errors to the Brave handler."""
+    provider = payload.get('providerResponse') or {}
+    status = provider.get('httpStatus', 200)
+    if status >= 400:
+        return httpx.Response(status, json={'error': provider.get('error')})
+    return httpx.Response(200, json={'web': {'results': [
+        {'title': item.get('title', ''), 'url': item.get('link', ''),
+         'description': item.get('snippet', '')}
+        for item in payload['output'].get('results', [])
+    ]}})
+
+
+async def _poll_monid(client, run_id, headers):
+    while True:
+        await asyncio.sleep(2)
+        response = await client.get(f"https://api.monid.ai/v1/runs/{run_id}", headers=headers)
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get('status') in ('COMPLETED', 'FAILED', 'TIMED_OUT', 'STOPPED', 'BLOCKED'):
+            return payload
+
+
+async def _search_monid(run, query, key, num_results):
+    headers = {'Authorization': f'Bearer {key}'}
+    payload = {
+        'provider': 'search1api',
+        'endpoint': '/search',
+        'input': {'body': {'query': query, 'max_results': max(1, min(num_results, 20))}},
+    }
+    response, blocked = await request_with_retry(
+        run.client, 'post', 'https://api.monid.ai/v1/run',
+        headers={**headers, 'Content-Type': 'application/json; charset=utf-8'},
+        content=json.dumps(payload, ensure_ascii=False).encode('utf-8'),
+        api_mode=True, debug=run.debug,
+    )
+    if blocked:
+        return response, True
+    response.raise_for_status()
+
+    payload = response.json()
+    if response.status_code == 202:
+        payload = await asyncio.wait_for(_poll_monid(run.client, payload['runId'], headers), timeout=60)
+    if payload.get('status') not in (None, 'COMPLETED'):
+        raise RuntimeError(f"Monid run {payload.get('status')}")
+    response = _monid_search_response(payload)
+    return response, detect_captcha(response, api_mode=True)
+
+
 async def search_brave_api(run, query, api_key, num_results=10):
     """Search using the Brave Search API (free tier: ~2000/month, 1 query/s)."""
     results = []
-    if not api_key:
+    monid_key = os.environ.get('MONID_API_KEY')
+    source = 'Monid' if monid_key else 'Brave'
+    if not monid_key and not api_key:
         return results
 
     gate = run.gates['brave']
     try:
-        url = "https://api.search.brave.com/res/v1/web/search"
-        headers = {'X-Subscription-Token': api_key, 'Accept': 'application/json'}
-        params = {'q': query, 'count': min(num_results, 20)}
+        if monid_key:
+            try:
+                async with gate:
+                    response, was_blocked = await _search_monid(run, query, monid_key, num_results)
+            except httpx.HTTPStatusError as e:
+                response = e.response
+                run.warn_once('monid-error', f'Monid API error {response.status_code}: {_api_error_message(response)}')
+                return results
+        else:
+            url = "https://api.search.brave.com/res/v1/web/search"
+            headers = {'X-Subscription-Token': api_key, 'Accept': 'application/json'}
+            params = {'q': query, 'count': min(num_results, 20)}
 
-        async with gate:
-            response, was_blocked = await request_with_retry(
-                run.client, 'get', url, headers=headers, params=params, api_mode=True, debug=run.debug
-            )
+            async with gate:
+                response, was_blocked = await request_with_retry(
+                    run.client, 'get', url, headers=headers, params=params, api_mode=True, debug=run.debug
+                )
 
         if was_blocked:
             gate.punish()
@@ -684,10 +744,10 @@ async def search_brave_api(run, query, api_key, num_results=10):
                     'title': item.get('title', ''),
                     'url': item.get('url', ''),
                     'snippet': item.get('description', ''),
-                    'source': 'Brave',
+                    'source': source,
                 })
                 if run.verbose:
-                    print(f"      [Brave] {item.get('title', '')[:60]}")
+                    print(f"      [{source}] {item.get('title', '')[:60]}")
             gate.reward()
         elif response.status_code in (401, 403):
             run.warn_once('brave-auth', 'Brave API key invalid or subscription inactive')
@@ -1266,7 +1326,9 @@ async def search_one_format(run, index, total, fmt, query, keys, include_dehashe
         tasks = {}
         if keys['google_key'] and keys['google_cse']:
             tasks['Google'] = search_google_api(run, query, keys['google_key'], keys['google_cse'])
-        if keys['brave_key']:
+        if os.environ.get('MONID_API_KEY'):
+            tasks['Monid'] = search_brave_api(run, query, '')
+        elif keys['brave_key']:
             tasks['Brave'] = search_brave_api(run, query, keys['brave_key'])
         tasks['DuckDuckGo'] = search_duckduckgo_api(run, query)
         if include_dehashed and keys['dehashed_key']:
@@ -1327,12 +1389,13 @@ async def run_search_async(phone_number, args):
     keys = {
         'google_key': config.get('google_api_key', ''),
         'google_cse': config.get('google_cse_id', ''),
-        'brave_key': config.get('brave_api_key', ''),
+        'brave_key': '' if os.environ.get('MONID_API_KEY') else config.get('brave_api_key', ''),
         'dehashed_key': config.get('dehashed_api_key', ''),
     }
     if args.dehashed and not keys['dehashed_key']:
         print(color.warning("--dehashed given but no Dehashed key configured (run --setup)\n"))
-    if mode == 'fast' and not (keys['google_key'] and keys['google_cse']) and not keys['brave_key']:
+    if (mode == 'fast' and not (keys['google_key'] and keys['google_cse'])
+            and not (keys['brave_key'] or os.environ.get('MONID_API_KEY'))):
         print(color.warning("Fast mode with DuckDuckGo only: bursts are more likely to be challenged. "
                             "Balanced mode or a Google/Brave key gives better results.\n"))
 

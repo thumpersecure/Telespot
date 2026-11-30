@@ -186,6 +186,13 @@ Run the interactive setup wizard:
 ./telespot.py --setup
 ```
 
+### Using Monid (optional)
+
+Set `MONID_API_KEY` in your environment before running Telespot to use
+Search1API through Monid in place of Brave Search. This path needs only a Monid key.
+Result fields and search coverage differ from Brave Search.
+See the [Monid docs](https://docs.monid.ai).
+
 ### API Free Tiers
 
 | API | Free Tier | Signup |
