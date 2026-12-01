@@ -44,3 +44,7 @@ telespot_*.json
 
 # Keep config.txt as template, but don't commit user's keys
 # config.txt is included in repo as template
+
+# Proxy lists hold credentials: never commit them
+proxies*.txt
+*.proxies

@@ -1,24 +1,31 @@
 #!/usr/bin/env python3
 """
-telespot - Phone Number OSINT Tool
-Version 6.0.0
+telespot-ng - Phone Number OSINT Tool
+Version 6.1.0-ng (test branch)
 
-One tool, three speeds. telespot.py (sequential, requests) and telespotx.py
-(parallel, httpx) are merged into a single async engine:
+One async engine, three speeds (``--mode fast`` / ``balanced`` / ``safe``):
 
   * every search engine is called concurrently for a format, and several
-    formats are searched at once (``--mode fast`` / ``balanced`` / ``safe``);
-  * each engine sits behind its own rate gate, so parallelism never exceeds
-    what the engine tolerates (Brave free tier: 1 query/s; DuckDuckGo's web
-    search challenges bursts; Google CSE and Dehashed are plain APIs);
-  * gates back off automatically when an engine rate-limits or challenges,
-    and DuckDuckGo's web fallback is switched off after repeated challenges.
+    formats are searched at once;
+  * each engine sits behind its own rate gate and backs off automatically
+    when it rate-limits or challenges.
 
-Requires httpx (pip install -r requirements.txt).
+New in -ng:
+  * HTTP goes through curl_cffi impersonating Chrome, so the TLS handshake,
+    HTTP/2 settings and headers all match one real browser;
+  * optional proxy for the scraped engines (-P FILE or TELESPOT_PROXY).
+    DuckDuckGo challenges datacenter/VPS IPs outright; a residential proxy
+    clears that. A challenged retry opens a new connection, which a rotating
+    gateway turns into a new exit IP;
+  * Bing web search (no key), which honours the quoted formats.
+
+Requires curl_cffi (pip install -r requirements.txt).
 """
 
 import argparse
 import asyncio
+import base64
+import binascii
 import json
 import os
 import random
@@ -28,12 +35,14 @@ import sys
 import time
 from collections import Counter
 from datetime import datetime
+from html import unescape as html_unescape
 from urllib.parse import unquote
 
 try:
-    import httpx
+    from curl_cffi.requests import AsyncSession
+    from curl_cffi.requests.exceptions import RequestException
 except ImportError:
-    print("telespot requires httpx. Install with: pip install -r requirements.txt  (or: pip install httpx brotli)")
+    print("telespot-ng requires curl_cffi. Install with: pip install -r requirements.txt  (or: pip install curl_cffi)")
     sys.exit(1)
 
 from telespot_common.colors import Colors
@@ -41,10 +50,14 @@ from telespot_common.config import resolve_config_path
 from telespot_common.dedupe import deduplicate_results_dict
 from telespot_common.http_fingerprint import (
     detect_captcha,
-    get_api_headers,
-    get_random_headers,
     is_bot_challenge_page,
     merge_headers,
+)
+from telespot_common.proxies import (
+    ProxyPool,
+    mask_proxy,
+    resolve_proxies,
+    validate_proxies,
 )
 from telespot_common.patterns import (
     US_STATES,
@@ -54,7 +67,7 @@ from telespot_common.patterns import (
     extract_usernames,
 )
 
-VERSION = "6.0.0"
+VERSION = "6.1.0-ng"
 REPO_URL = "https://github.com/thumpersecure/Telespot"
 CONFIG_FILE = resolve_config_path(local_dir=os.path.dirname(os.path.abspath(__file__)))
 
@@ -263,6 +276,7 @@ ENGINE_INTERVALS = {
     'brave': 1.05,   # free plan: 1 query/second
     'dehashed': 0.5,
     'ddg_api': 0.4,
+    'bing': 0.6,
 }
 
 
@@ -439,40 +453,67 @@ def get_dtmf_representation(phone_number):
 # HTTP: RETRY + CAPTCHA DETECTION
 # ═══════════════════════════════════════════════════════════════════════════════
 
+IMPERSONATE = "chrome"
+REQUEST_TIMEOUT = 20
+
+
 def create_client():
-    """Create the shared httpx.AsyncClient (connection pooling, HTTP/1.1)."""
-    return httpx.AsyncClient(
-        timeout=httpx.Timeout(15.0),
-        follow_redirects=True,
-        limits=httpx.Limits(max_connections=24, max_keepalive_connections=12),
-    )
+    """Shared curl_cffi session that impersonates Chrome down to the TLS layer.
+
+    The User-Agent, header order, TLS handshake and HTTP/2 settings all come
+    from one real Chrome profile, so they agree with each other. (v6 sent a
+    random browser User-Agent over Python's own TLS handshake, which is a
+    mismatch bot walls look for.)
+    """
+    return AsyncSession(impersonate=IMPERSONATE, max_clients=24)
+
+
+# Only headers curl_cffi's Chrome profile does not already send. Anything
+# more (UA, sec-ch-ua, Accept-Encoding) would fight the impersonation.
+BROWSER_HEADERS = {'Accept-Language': 'en-US,en;q=0.9'}
+API_HEADERS = {'Accept': 'application/json'}
 
 
 async def request_with_retry(client, method, url, max_retries=3, backoff_base=2.0,
-                             api_mode=False, debug=False, **kwargs):
+                             api_mode=False, debug=False, proxy=None, **kwargs):
     """Make an HTTP request with retry logic and captcha detection.
 
     Retries on transient failures (429, 503, network errors) with exponential
-    backoff. Detects captcha/block pages and retries with a fresh fingerprint.
-    Caller-supplied headers (API keys) are kept on every attempt.
+    backoff. Caller-supplied headers (API keys) are kept on every attempt.
+
+    ``proxy`` routes the request through that proxy. When a proxied request
+    is challenged, the retry goes out on a brand-new connection: a rotating
+    residential gateway assigns its exit IP per connection, so a fresh
+    connection is a fresh IP. Reusing the pooled one would retry from the
+    same flagged IP.
 
     Returns (response, was_blocked). ``was_blocked`` is True when all
     retries were exhausted on captcha/rate limiting.
     """
     caller_headers = dict(kwargs.pop('headers', None) or {})
+    kwargs.setdefault('timeout', REQUEST_TIMEOUT)
+    kwargs.setdefault('allow_redirects', True)
+    if proxy:
+        kwargs['proxy'] = proxy
+    base_headers = API_HEADERS if api_mode else BROWSER_HEADERS
     last_exception = None
+    fresh_connection = False
 
     for attempt in range(max_retries + 1):
         try:
-            fresh = get_api_headers() if api_mode else get_random_headers()
-            kwargs['headers'] = merge_headers(fresh, caller_headers)
+            kwargs['headers'] = merge_headers(base_headers, caller_headers)
 
-            response = await client.request(method.upper(), url, **kwargs)
+            if fresh_connection:
+                async with AsyncSession(impersonate=IMPERSONATE) as one_off:
+                    response = await one_off.request(method.upper(), url, **kwargs)
+            else:
+                response = await client.request(method.upper(), url, **kwargs)
 
             if detect_captcha(response, api_mode=api_mode):
                 if debug:
                     print(f"      [DEBUG] Captcha/block detected (attempt {attempt + 1}/{max_retries + 1}), status={response.status_code}")
                 if attempt < max_retries:
+                    fresh_connection = bool(proxy)
                     wait = backoff_base * (2 ** attempt) + random.uniform(0.5, 2.0)
                     if debug:
                         print(f"      [DEBUG] Backing off {wait:.1f}s before retry...")
@@ -495,10 +536,10 @@ async def request_with_retry(client, method, url, max_retries=3, backoff_base=2.
 
             return response, False
 
-        except (httpx.TimeoutException, httpx.TransportError) as e:
+        except RequestException as e:
             last_exception = e
+            fresh_connection = bool(proxy)
             if debug:
-                # str(e) is often empty for httpx transport errors; name the type.
                 print(f"      [DEBUG] Network error (attempt {attempt + 1}/{max_retries + 1}): {type(e).__name__} {e}".rstrip())
             if attempt < max_retries:
                 await asyncio.sleep(backoff_base * (2 ** attempt) + random.uniform(0.5, 1.5))
@@ -539,8 +580,9 @@ class SearchRun:
 
     DDG_CHALLENGE_LIMIT = 3
 
-    def __init__(self, client, mode, workers=None, verbose=False, debug=False):
+    def __init__(self, client, mode, workers=None, verbose=False, debug=False, proxy_pool=None):
         self.client = client
+        self.proxy_pool = proxy_pool or ProxyPool([])
         self.mode = mode
         settings = MODES[mode]
         self.format_workers = max(1, workers or settings['format_workers'])
@@ -552,6 +594,8 @@ class SearchRun:
             'brave': RateGate(ENGINE_INTERVALS['brave'], concurrency=1),
             'dehashed': RateGate(ENGINE_INTERVALS['dehashed'], concurrency=2),
             'ddg_api': RateGate(ENGINE_INTERVALS['ddg_api'], concurrency=2),
+            'bing': RateGate(ENGINE_INTERVALS['bing'], jitter=settings['ddg_spacing'],
+                             concurrency=settings['ddg_workers']),
             'ddg_html': RateGate(0.0, jitter=settings['ddg_spacing'],
                                  concurrency=settings['ddg_workers']),
         }
@@ -560,6 +604,12 @@ class SearchRun:
         self.ddg_challenge_streak = 0
         self.ddg_html_disabled = False
         self.ddg_challenges = 0
+        self.bing_challenges = 0
+        self.no_bing = False
+
+    def scrape_proxy(self):
+        """Proxy for a scraped (non-API) engine request, or None to go direct."""
+        return self.proxy_pool.next()
 
     def warn_once(self, key, message):
         if key not in self._warned:
@@ -582,7 +632,7 @@ class SearchRun:
             self.gates['ddg_html'].close()
             self.warn_once('ddg-disabled',
                            'DuckDuckGo is challenging this client; skipping its web search for the remaining formats. '
-                           'Try again later or from another network. Google/Brave keys give reliable results.')
+                           'Use a residential proxy (-P), try again later, or add a Google/Brave key.')
 
     def note_ddg_success(self):
         self.ddg_challenge_streak = 0
@@ -785,7 +835,8 @@ async def _search_duckduckgo_html(run, query, num_results=10):
             if run.ddg_html_disabled:
                 return results
             response, was_blocked = await request_with_retry(
-                run.client, 'get', url, params=params, max_retries=1, debug=run.debug
+                run.client, 'get', url, params=params, max_retries=1, debug=run.debug,
+                proxy=run.scrape_proxy(),
             )
 
         if was_blocked:
@@ -856,6 +907,85 @@ async def _search_duckduckgo_html(run, query, num_results=10):
     except Exception as e:
         if run.debug:
             print(f"    [DEBUG] DuckDuckGo HTML exception: {e}")
+
+    return results
+
+
+def _bing_real_url(href):
+    """Bing wraps result links as bing.com/ck/a?...&u=a1<base64url>; unwrap it."""
+    href = html_unescape(href)
+    m = re.search(r'[?&]u=a1([^&]+)', href)
+    if not m:
+        return href
+    token = m.group(1)
+    try:
+        return base64.urlsafe_b64decode(token + '=' * (-len(token) % 4)).decode('utf-8', 'replace')
+    except (ValueError, binascii.Error):
+        return href
+
+
+def _strip_tags(fragment):
+    return html_unescape(re.sub(r'<[^>]+>', '', fragment)).strip()
+
+
+async def search_bing_html(run, query, num_results=10):
+    """Scrape Bing's web results page (no API key needed).
+
+    Bing honours quoted phrases, which DuckDuckGo lite largely ignores, so it
+    is the engine that makes the 4 quoted formats meaningful without a key.
+    """
+    results = []
+    gate = run.gates['bing']
+    try:
+        params = {'q': query, 'setlang': 'en', 'cc': 'US', 'count': str(num_results)}
+        async with gate:
+            response, was_blocked = await request_with_retry(
+                run.client, 'get', 'https://www.bing.com/search', params=params,
+                max_retries=1, debug=run.debug, proxy=run.scrape_proxy(),
+            )
+
+        if was_blocked or response is None:
+            run.bing_challenges += 1
+            gate.punish()
+            run.warn_once('bing-challenge', 'Bing answered with a challenge instead of results')
+            return results
+
+        if not (200 <= response.status_code < 300):
+            run.warn_once('bing-error', f'Bing HTML: HTTP {response.status_code}')
+            return results
+
+        body = response.text
+        blocks = re.findall(r'(?s)<li class="b_algo".*?</li>', body)
+        if not blocks:
+            if 'b_no' not in body and 'There are no results' not in body:
+                run.warn_once('bing-parse', f'Bing HTML: HTTP {response.status_code} but 0 results parsed (selectors may be stale)')
+            return results
+
+        gate.reward()
+        for block in blocks[:num_results]:
+            link = re.search(r'(?s)<h2[^>]*>\s*<a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', block)
+            if not link:
+                continue
+            snippet = re.search(r'(?s)<p class="b_lineclamp\d*"[^>]*>(.*?)</p>', block) \
+                or re.search(r'(?s)<div class="b_caption"[^>]*>.*?<p[^>]*>(.*?)</p>', block)
+            title = _strip_tags(link.group(2))
+            url = _bing_real_url(link.group(1))
+            if title and url:
+                results.append({
+                    'title': title,
+                    'url': url,
+                    'snippet': _strip_tags(snippet.group(1)) if snippet else '',
+                    'source': 'Bing',
+                })
+                if run.verbose:
+                    print(f"      [Bing] {title[:60]}")
+
+        if run.debug:
+            print(f"    [DEBUG] Bing HTML returned {len(results)} results")
+
+    except Exception as e:
+        if run.debug:
+            print(f"    [DEBUG] Bing HTML exception: {type(e).__name__} {e}")
 
     return results
 
@@ -1262,13 +1392,15 @@ async def search_one_format(run, index, total, fmt, query, keys, include_dehashe
     """Search every configured engine for one format, concurrently."""
     async with run.format_sem:
         started = time.monotonic()
-        blocks_before = run.total_blocks() + run.ddg_challenges
+        blocks_before = run.total_blocks() + run.ddg_challenges + run.bing_challenges
         tasks = {}
         if keys['google_key'] and keys['google_cse']:
             tasks['Google'] = search_google_api(run, query, keys['google_key'], keys['google_cse'])
         if keys['brave_key']:
             tasks['Brave'] = search_brave_api(run, query, keys['brave_key'])
         tasks['DuckDuckGo'] = search_duckduckgo_api(run, query)
+        if not run.no_bing:
+            tasks['Bing'] = search_bing_html(run, query)
         if include_dehashed and keys['dehashed_key']:
             tasks['Dehashed'] = search_dehashed_api(run, re.sub(r'\D', '', fmt), keys['dehashed_key'])
 
@@ -1290,7 +1422,7 @@ async def search_one_format(run, index, total, fmt, query, keys, include_dehashe
         print(f"{color.header(f'[{index}/{total}]')} {fmt:<20} {' · '.join(parts)}  → {count_text} {color.dim(f'({elapsed:.1f}s)')}")
 
         if limiter is not None:
-            if run.total_blocks() + run.ddg_challenges > blocks_before:
+            if run.total_blocks() + run.ddg_challenges + run.bing_challenges > blocks_before:
                 limiter.record_block()
             else:
                 limiter.record_success()
@@ -1321,6 +1453,29 @@ async def run_search_async(phone_number, args):
 
     config.display_api_status()
 
+    proxy_pool = ProxyPool([])
+    if not args.no_proxy:
+        try:
+            proxies, source = resolve_proxies(args.proxy_file)
+        except OSError as e:
+            print(color.error(f"Cannot read proxy file: {e}"))
+            return None
+        if source and not proxies:
+            print(color.error(f"{source} is set but holds no usable proxy line"))
+            return None
+        if proxies and args.validate_proxies:
+            print(f"Validating {len(proxies)} proxies...")
+            proxies = await validate_proxies(proxies)
+            if not proxies:
+                print(color.error("No proxy passed validation; refusing to fall back to a direct connection."))
+                return None
+        proxy_pool = ProxyPool(proxies)
+        if proxy_pool:
+            shown = mask_proxy(proxies[0]) + (f" (+{len(proxies) - 1} more)" if len(proxies) > 1 else "")
+            print(f"Proxy: {color.success(shown)} via {source} - used for DuckDuckGo/Bing web search\n")
+    if not proxy_pool:
+        print(color.dim("Proxy: none (direct). Datacenter/VPS IPs are often challenged; see -P/--proxy-file.\n"))
+
     if args.dtmf:
         print(f"DTMF: {get_dtmf_representation(phone_number)}\n")
 
@@ -1341,7 +1496,9 @@ async def run_search_async(phone_number, args):
 
     started = time.monotonic()
     async with create_client() as client:
-        run = SearchRun(client, mode, workers=args.workers, verbose=args.verbose, debug=args.debug)
+        run = SearchRun(client, mode, workers=args.workers, verbose=args.verbose, debug=args.debug,
+                        proxy_pool=proxy_pool)
+        run.no_bing = args.no_bing
 
         limiter = None
         if run.format_workers == 1 and MODES[mode]['format_delay'][1] > 0:
@@ -1375,13 +1532,18 @@ async def run_search_async(phone_number, args):
     print(f"  {color.dim(f'in {elapsed:.1f}s, mode={mode}')}")
 
     blocks = run.total_blocks()
-    if blocks or run.ddg_challenges:
+    if blocks or run.ddg_challenges or run.bing_challenges:
         bits = []
         if blocks:
             bits.append(f"rate-limit events: {blocks}")
         if run.ddg_challenges:
             bits.append(f"DuckDuckGo challenges: {run.ddg_challenges}")
+        if run.bing_challenges:
+            bits.append(f"Bing challenges: {run.bing_challenges}")
         print(color.warning(f"{', '.join(bits)} (engine spacing auto-adjusted)"))
+        if not proxy_pool:
+            print(color.info("Tip: search engines challenge datacenter IPs. Route the web search through a "
+                             "residential proxy with -P proxies.txt or TELESPOT_PROXY=..."))
     print()
 
     print("Analyzing patterns...")
@@ -1401,7 +1563,10 @@ async def run_search_async(phone_number, args):
         print()
 
     meta = {'mode': mode, 'elapsed_seconds': round(elapsed, 1), 'format_workers': run.format_workers,
-            'rate_limit_events': blocks, 'ddg_challenges': run.ddg_challenges}
+            'rate_limit_events': blocks, 'ddg_challenges': run.ddg_challenges,
+            'bing_challenges': run.bing_challenges,
+            # Count only: proxy URLs carry credentials and never go in result files.
+            'proxies_used': len(proxy_pool)}
 
     if args.output:
         if args.output.endswith('.json'):
@@ -1487,6 +1652,15 @@ For more information: https://github.com/thumpersecure/Telespot
     search.add_argument('-s', '--site', metavar='DOMAIN', help='Limit search to specific site')
     search.add_argument('-c', '--country', metavar='CODE', help='Country code (default: +1)')
     search.add_argument('--dehashed', action='store_true', help='Include Dehashed breach search')
+    search.add_argument('--no-bing', action='store_true', help='Skip the Bing web search')
+
+    proxy = parser.add_argument_group('Proxy Options (web search engines only; APIs go direct)')
+    proxy.add_argument('-P', '--proxy-file', metavar='FILE',
+                       help='Proxy list, one per line (http://user:pass@host:port, host:port:user:pass, ...). '
+                            'Default: TELESPOT_PROXY env var (a proxy URL or a file path)')
+    proxy.add_argument('--validate-proxies', action='store_true',
+                       help='Check each proxy before searching and drop dead ones')
+    proxy.add_argument('--no-proxy', action='store_true', help='Ignore -P and TELESPOT_PROXY; connect directly')
 
     speed = parser.add_argument_group('Speed Options')
     speed.add_argument('--mode', choices=sorted(MODES), metavar='MODE',

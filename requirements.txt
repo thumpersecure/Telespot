@@ -1,9 +1,6 @@
-# Telespot Requirements
+# Telespot-ng Requirements
 # Install with: pip install -r requirements.txt
 
-# Async HTTP engine (all speed modes run on httpx)
-httpx>=0.28.1
-
-# Brotli decoder. Without it the tool no longer advertises "br" compression,
-# because servers would otherwise reply with bodies httpx cannot decode.
-brotli>=1.1.0
+# HTTP engine: impersonates Chrome's TLS/HTTP2 fingerprint and supports
+# per-request proxies. Decodes gzip/deflate/br itself (no brotli package).
+curl_cffi>=0.7,<1

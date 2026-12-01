@@ -1,5 +1,18 @@
 # Changelog
 
+## V6.1.0-ng — telespot-ng (test branch)
+
+- HTTP engine is now `curl_cffi` impersonating Chrome (TLS, HTTP/2 and headers from one real
+  browser profile) instead of `httpx` with a random User-Agent. `curl_cffi` replaces `httpx` + `brotli`.
+- Optional proxy for the scraped engines: `-P/--proxy-file FILE` or `TELESPOT_PROXY` (a proxy URL
+  or a file path), `--validate-proxies`, `--no-proxy`. API engines (Google CSE, Brave, Dehashed,
+  DDG Instant Answer) always connect directly. A challenged proxied request is retried on a new
+  connection, so a rotating residential gateway gives it a new exit IP. Proxy URLs are masked in
+  output and never written to result files.
+- New keyless engine: Bing web search (`--no-bing` to skip). Bing honours the quoted formats.
+- Google HTML scraping was tested and left out: google.com/search now needs JavaScript and
+  returns no results to plain HTTP clients. Use a Google CSE key.
+
 ## V6.0.0 — one tool, three speeds
 
 `telespot.py` (sequential, requests) and `telespotx.py` (parallel, httpx) are merged into a
