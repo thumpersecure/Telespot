@@ -1,4 +1,4 @@
-/* telespot-ng v0.1.0 (experimental) — formats a phone number 10 ways and
+/* telespot-ng v0.2.0 (experimental) — formats a phone number 10 ways and
  * builds Google search links. No network requests from this page. */
 (function () {
   'use strict';
@@ -80,6 +80,9 @@
   var countryCode = document.getElementById('countryCode');
   var smartOperator = document.getElementById('smartOperator');
   var smartLink = document.getElementById('smartLink');
+  var launchBtn = document.getElementById('launchAll');
+  var launchNote = document.getElementById('launchNote');
+  var pending = [];
   var errorEl = document.getElementById('error');
   var results = document.getElementById('results');
   var list = document.getElementById('formatsList');
@@ -137,7 +140,37 @@
       list.appendChild(li);
     });
     updateSmart();
+    resetLaunch();
     results.hidden = false;
+  }
+
+  function resetLaunch() {
+    pending = current.map(function (f) { return searchUrl(f.text); });
+    launchBtn.textContent = 'Launch all ' + pending.length + ' searches';
+    launchNote.hidden = true;
+  }
+
+  // One tap opens a Google tab per format. Browsers only allow the first
+  // new tab per tap until pop-ups are allowed for this site, so whatever is
+  // blocked stays queued and the button becomes "Open remaining (N)".
+  function launchAll() {
+    if (!pending.length) resetLaunch();
+    var left = [];
+    pending.forEach(function (url) {
+      var w = window.open(url, '_blank');
+      if (w) { try { w.opener = null; } catch (e) { /* cross-origin */ } }
+      else left.push(url);
+    });
+    pending = left;
+    if (left.length) {
+      launchBtn.textContent = 'Open remaining (' + left.length + ')';
+      launchNote.textContent = 'Your browser blocked ' + left.length + ' tab' + (left.length > 1 ? 's' : '') +
+        '. Allow pop-ups for this site to open all of them in one tap, or tap again to keep going.';
+      launchNote.hidden = false;
+    } else {
+      launchBtn.textContent = 'Launch all ' + current.length + ' searches';
+      launchNote.hidden = true;
+    }
   }
 
   form.addEventListener('submit', function (e) {
@@ -158,6 +191,7 @@
   });
 
   smartOperator.addEventListener('change', updateSmart);
+  launchBtn.addEventListener('click', launchAll);
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function () {

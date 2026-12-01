@@ -31,7 +31,7 @@
   <main class="container">
     <header>
       <h1>telespot-ng</h1>
-      <p class="badge">experimental &middot; v0.1.0</p>
+      <p class="badge">experimental &middot; v0.2.0</p>
       <p class="note">Searches open in Google in a new tab. If Google shows a captcha, solve it there.</p>
     </header>
 
@@ -90,6 +90,11 @@
     <p id="error" class="error" role="alert" hidden></p>
 
     <section id="results" hidden>
+      <div class="launch-wrap">
+        <button id="launchAll" class="primary launch" type="button">Launch all 10 searches</button>
+        <p id="launchNote" class="note" role="status" hidden></p>
+      </div>
+
       <div class="smart">
         <h2>Smart Search</h2>
         <div class="smart-row">
@@ -108,7 +113,7 @@
     </section>
 
     <footer>
-      <p>telespot-ng v0.1.0</p>
+      <p>telespot-ng v0.2.0</p>
     </footer>
   </main>
   <script src="./app.js"></script>

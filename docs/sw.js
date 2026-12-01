@@ -1,5 +1,5 @@
 /* telespot-ng service worker: cache-first for the app shell only. */
-var CACHE = 'telespot-ng-v0.1.0';
+var CACHE = 'telespot-ng-v0.2.0';
 var SHELL = [
   './',
   './index.html',

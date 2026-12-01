@@ -225,3 +225,14 @@ footer {
 @media (min-width: 480px) {
   .smart-row { grid-template-columns: 1fr 1fr; }
 }
+
+.launch-wrap { margin-top: 20px; }
+.launch { min-height: 60px; font-size: 18px; }
+.note {
+  margin-top: 10px;
+  padding: 10px 12px;
+  font-size: 14px;
+  color: var(--text, inherit);
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
