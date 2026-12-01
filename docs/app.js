@@ -1,4 +1,4 @@
-/* telespot-ng v0.2.0 (experimental) — formats a phone number 10 ways and
+/* telespot-ng v0.2.1 (experimental) — formats a phone number 10 ways and
  * builds Google search links. No network requests from this page. */
 (function () {
   'use strict';
@@ -83,6 +83,11 @@
   var launchBtn = document.getElementById('launchAll');
   var launchNote = document.getElementById('launchNote');
   var pending = [];
+
+  // Usage ping to the owner's site-stats pixel: which action was used, never the number.
+  function ping(action) {
+    try { new Image().src = 'https://srv1540509.hstgr.cloud/p.gif?s=Telespot&p=' + encodeURIComponent('/use/' + action) + '&r='; } catch (e) { /* ignore */ }
+  }
   var errorEl = document.getElementById('error');
   var results = document.getElementById('results');
   var list = document.getElementById('formatsList');
@@ -155,6 +160,7 @@
   // blocked stays queued and the button becomes "Open remaining (N)".
   function launchAll() {
     if (!pending.length) resetLaunch();
+    ping('launch');
     var left = [];
     pending.forEach(function (url) {
       var w = window.open(url, '_blank');
@@ -192,6 +198,8 @@
 
   smartOperator.addEventListener('change', updateSmart);
   launchBtn.addEventListener('click', launchAll);
+  smartLink.addEventListener('click', function () { ping('smart'); });
+  list.addEventListener('click', function (e) { if (e.target.closest('a.format')) ping('format'); });
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', function () {
