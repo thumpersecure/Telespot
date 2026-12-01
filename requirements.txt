@@ -1,4 +1,4 @@
-# Telespot-ng Requirements
+# Telespot Requirements
 # Install with: pip install -r requirements.txt
 
 # HTTP engine: impersonates Chrome's TLS/HTTP2 fingerprint and supports

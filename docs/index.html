@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>telespot-ng</title>
+  <meta name="description" content="Generate 10 phone number formats and search each one on Google.">
+  <meta name="theme-color" content="#f4f6fb" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#1a1a2e" media="(prefers-color-scheme: dark)">
+  <meta name="color-scheme" content="dark light">
+  <meta name="referrer" content="no-referrer">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="telespot-ng">
+  <meta property="og:description" content="Generate 10 phone number formats and search each one on Google.">
+  <meta property="og:image" content="https://thumpersecure.github.io/Telespot/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:url" content="https://thumpersecure.github.io/Telespot/">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="telespot-ng">
+  <meta name="twitter:description" content="Generate 10 phone number formats and search each one on Google.">
+  <meta name="twitter:image" content="https://thumpersecure.github.io/Telespot/og.png">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="telespot-ng">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main class="container">
+    <header>
+      <h1>telespot-ng</h1>
+      <p class="badge">experimental &middot; v0.1.0</p>
+      <p class="note">Searches open in Google in a new tab. If Google shows a captcha, solve it there.</p>
+    </header>
+
+    <form id="form" novalidate autocomplete="off">
+      <div class="field">
+        <label for="phoneInput">Phone number</label>
+        <input type="tel" id="phoneInput" name="phone" inputmode="tel" placeholder="202-456-1111" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <label for="countryCode">Country code</label>
+        <select id="countryCode" name="cc">
+        <optgroup label="Americas">
+          <option value="1" selected>+1 (US/Canada)</option>
+          <option value="52">+52 (Mexico)</option>
+          <option value="55">+55 (Brazil)</option>
+          <option value="54">+54 (Argentina)</option>
+          <option value="57">+57 (Colombia)</option>
+        </optgroup>
+        <optgroup label="Europe">
+          <option value="44">+44 (UK)</option>
+          <option value="49">+49 (Germany)</option>
+          <option value="33">+33 (France)</option>
+          <option value="39">+39 (Italy)</option>
+          <option value="34">+34 (Spain)</option>
+          <option value="31">+31 (Netherlands)</option>
+          <option value="48">+48 (Poland)</option>
+          <option value="46">+46 (Sweden)</option>
+          <option value="41">+41 (Switzerland)</option>
+        </optgroup>
+        <optgroup label="Asia-Pacific">
+          <option value="81">+81 (Japan)</option>
+          <option value="86">+86 (China)</option>
+          <option value="91">+91 (India)</option>
+          <option value="82">+82 (South Korea)</option>
+          <option value="61">+61 (Australia)</option>
+          <option value="65">+65 (Singapore)</option>
+          <option value="63">+63 (Philippines)</option>
+          <option value="66">+66 (Thailand)</option>
+          <option value="84">+84 (Vietnam)</option>
+        </optgroup>
+        <optgroup label="Middle East & Africa">
+          <option value="7">+7 (Russia)</option>
+          <option value="971">+971 (UAE)</option>
+          <option value="966">+966 (Saudi Arabia)</option>
+          <option value="20">+20 (Egypt)</option>
+          <option value="27">+27 (South Africa)</option>
+          <option value="234">+234 (Nigeria)</option>
+        </optgroup>
+      </select>
+      </div>
+
+      <button type="submit" class="primary">Generate formats</button>
+    </form>
+
+    <p id="error" class="error" role="alert" hidden></p>
+
+    <section id="results" hidden>
+      <div class="smart">
+        <h2>Smart Search</h2>
+        <div class="smart-row">
+          <label for="smartOperator" class="sr-only">Combine with</label>
+          <select id="smartOperator">
+            <option value="OR" selected>OR (any match)</option>
+            <option value="AND">AND (all match)</option>
+          </select>
+          <a id="smartLink" class="primary link-btn" href="#" target="_blank" rel="noopener noreferrer">Smart Search</a>
+        </div>
+        <small>Combines all 10 formats into one Google query.</small>
+      </div>
+
+      <h2>Formats</h2>
+      <ol id="formatsList" class="formats"></ol>
+    </section>
+
+    <footer>
+      <p>telespot-ng v0.1.0</p>
+    </footer>
+  </main>
+  <script src="./app.js"></script>
+</body>
+</html>

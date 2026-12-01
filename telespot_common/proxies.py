@@ -1,4 +1,4 @@
-"""Proxy support for telespot-ng.
+"""Proxy support for telespot.
 
 Search engines challenge datacenter / VPS IP ranges (DuckDuckGo answers them
 with its HTTP 202 "anomaly" page no matter how the request is shaped). Routing
@@ -9,7 +9,7 @@ Nothing here ships a proxy. The user supplies one, in priority order:
   1. ``-P/--proxy-file FILE``           one proxy per line
   2. ``TELESPOT_PROXY`` env variable    a proxy URL, or a path to a proxy file
 
-Accepted line formats (same as user-scanner's ``-P`` files):
+Accepted line formats:
 
   http://user:pass@host:port      socks5://host:port      user:pass@host:port
   host:port                       host:port:user:pass

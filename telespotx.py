@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
-telespotx - compatibility shim.
+telespotx - compatibility alias for ``telespot.py --mode fast``.
 
-telespotx's parallel httpx engine is now built into telespot.py (v6.0.0),
-which runs every engine concurrently per format and paces each engine by
-its own limits. This shim keeps old commands working by running
+The old separate parallel engine is gone: telespot.py runs every engine
+concurrently per format (HTTP via curl_cffi with Chrome impersonation) and
+paces each engine by its own limits. This shim keeps old commands working
+by running
 
     telespot.py --mode fast <your arguments>
 

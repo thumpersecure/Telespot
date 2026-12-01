@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-telespot-ng - Phone Number OSINT Tool
-Version 6.1.0-ng (test branch)
+telespot - Phone Number OSINT Tool
+Version 6.1.0
 
 One async engine, three speeds (``--mode fast`` / ``balanced`` / ``safe``):
 
@@ -10,14 +10,16 @@ One async engine, three speeds (``--mode fast`` / ``balanced`` / ``safe``):
   * each engine sits behind its own rate gate and backs off automatically
     when it rate-limits or challenges.
 
-New in -ng:
+Engines and transport:
   * HTTP goes through curl_cffi impersonating Chrome, so the TLS handshake,
     HTTP/2 settings and headers all match one real browser;
+  * Bing web search (no key) gets the quoted formats, which it honours;
+  * DuckDuckGo lite web search (no key) gets only the unquoted formats:
+    DuckDuckGo challenges quoted queries from many IPs;
+  * Google Custom Search, Brave and Dehashed APIs (keys) get every format;
   * optional proxy for the scraped engines (-P FILE or TELESPOT_PROXY).
-    DuckDuckGo challenges datacenter/VPS IPs outright; a residential proxy
-    clears that. A challenged retry opens a new connection, which a rotating
-    gateway turns into a new exit IP;
-  * Bing web search (no key), which honours the quoted formats.
+    A challenged retry opens a new connection, which a rotating proxy
+    gateway turns into a new exit IP.
 
 Requires curl_cffi (pip install -r requirements.txt).
 """
@@ -42,7 +44,7 @@ try:
     from curl_cffi.requests import AsyncSession
     from curl_cffi.requests.exceptions import RequestException
 except ImportError:
-    print("telespot-ng requires curl_cffi. Install with: pip install -r requirements.txt  (or: pip install curl_cffi)")
+    print("telespot requires curl_cffi. Install with: pip install -r requirements.txt  (or: pip install curl_cffi)")
     sys.exit(1)
 
 from telespot_common.colors import Colors
@@ -67,7 +69,7 @@ from telespot_common.patterns import (
     extract_usernames,
 )
 
-VERSION = "6.1.0-ng"
+VERSION = "6.1.0"
 REPO_URL = "https://github.com/thumpersecure/Telespot"
 CONFIG_FILE = resolve_config_path(local_dir=os.path.dirname(os.path.abspath(__file__)))
 
@@ -187,7 +189,14 @@ class Config:
 
     def save(self):
         try:
-            with open(CONFIG_FILE, 'w') as f:
+            # Create the file owner-only from the start (it holds API keys),
+            # and tighten an existing file before rewriting it.
+            fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                os.chmod(CONFIG_FILE, 0o600)
+            except OSError:
+                pass
+            with os.fdopen(fd, 'w') as f:
                 f.write("# telespot Configuration\n")
                 f.write(f"# Generated: {datetime.now().isoformat()}\n\n")
                 f.write("# Google Custom Search API\n")
@@ -201,7 +210,6 @@ class Config:
                 f.write(f"default_country_code={self.settings.get('default_country_code', '+1')}\n")
                 f.write(f"delay_seconds={self.settings.get('delay_seconds', '2')}\n")
                 f.write(f"default_mode={self.settings.get('default_mode', 'balanced')}\n")
-            os.chmod(CONFIG_FILE, 0o600)
             return True
         except Exception as e:
             print(f"Error saving config: {e}")
@@ -242,23 +250,27 @@ config = Config()
 # ═══════════════════════════════════════════════════════════════════════════════
 
 # Every mode runs all engines concurrently for a format. The differences are
-# how many formats are in flight at once, how DuckDuckGo's web search is
-# paced (it is the only engine that challenges bursts), and whether a delay
-# is inserted between formats. API engines are always paced by their own
+# how many formats are in flight at once, how the scraped engines
+# (DuckDuckGo and Bing web search, the ones that challenge bursts) are paced,
+# and whether a delay is inserted between formats. API engines are always paced by their own
 # gates (Brave free tier is 1 request/second) regardless of mode.
 MODES = {
     'fast': {
-        'description': 'all formats at once; DuckDuckGo web search 3-wide',
+        'description': 'all formats at once; DuckDuckGo/Bing web search 3-wide',
         'format_workers': 10,
         'ddg_workers': 3,
         'ddg_spacing': (0.3, 0.8),
+        'bing_workers': 3,
+        'bing_spacing': (0.2, 0.6),
         'format_delay': (0.0, 0.0),
     },
     'balanced': {
-        'description': '4 formats at once; DuckDuckGo web search 2-wide, jittered (default)',
+        'description': '4 formats at once; DuckDuckGo/Bing web search 2-wide, jittered (default)',
         'format_workers': 4,
         'ddg_workers': 2,
         'ddg_spacing': (1.0, 2.5),
+        'bing_workers': 2,
+        'bing_spacing': (0.6, 1.5),
         'format_delay': (0.0, 0.0),
     },
     'safe': {
@@ -266,6 +278,8 @@ MODES = {
         'format_workers': 1,
         'ddg_workers': 1,
         'ddg_spacing': (2.5, 4.5),
+        'bing_workers': 1,
+        'bing_spacing': (1.5, 3.0),
         'format_delay': (2.0, 4.0),
     },
 }
@@ -275,7 +289,6 @@ ENGINE_INTERVALS = {
     'google': 0.25,
     'brave': 1.05,   # free plan: 1 query/second
     'dehashed': 0.5,
-    'ddg_api': 0.4,
     'bing': 0.6,
 }
 
@@ -424,7 +437,7 @@ def generate_phone_formats(phone_number, country_code='+1'):
         f'{area}-{prefix}-{line}',                    # 215-555-1234
         f'{area}{prefix}{line}',                      # 2155551234
         f'({area}) {prefix}-{line}',                  # (215) 555-1234
-        f'{intl}{area}-{prefix}-{line}',              # +1215-555-1234 / +44207-123-4567
+        f'{intl}{area}{prefix}{line}',                # +12155551234 (E.164)
     ]
 
     # 4 Quoted formats (exact match)
@@ -432,12 +445,12 @@ def generate_phone_formats(phone_number, country_code='+1'):
         f'"{area}-{prefix}-{line}"',                  # "215-555-1234"
         f'"{area}{prefix}{line}"',                    # "2155551234"
         f'"({area}) {prefix}-{line}"',                # "(215) 555-1234"
-        f'"{intl}{area}-{prefix}-{line}"',            # "+1215-555-1234"
+        f'"{intl} {area}-{prefix}-{line}"',           # "+1 215-555-1234"
     ]
 
     # 2 Special formats
     special = [
-        f'({area}-{prefix}-{line})',                  # (215-555-1234)
+        f'{intl} {area}-{prefix}-{line}',             # +1 215-555-1234 (international, spaced)
         f'"{area}.{prefix}.{line}"',                  # "215.555.1234" (dot-separated)
     ]
 
@@ -593,9 +606,8 @@ class SearchRun:
             'google': RateGate(ENGINE_INTERVALS['google'], concurrency=4),
             'brave': RateGate(ENGINE_INTERVALS['brave'], concurrency=1),
             'dehashed': RateGate(ENGINE_INTERVALS['dehashed'], concurrency=2),
-            'ddg_api': RateGate(ENGINE_INTERVALS['ddg_api'], concurrency=2),
-            'bing': RateGate(ENGINE_INTERVALS['bing'], jitter=settings['ddg_spacing'],
-                             concurrency=settings['ddg_workers']),
+            'bing': RateGate(ENGINE_INTERVALS['bing'], jitter=settings['bing_spacing'],
+                             concurrency=settings['bing_workers']),
             'ddg_html': RateGate(0.0, jitter=settings['ddg_spacing'],
                                  concurrency=settings['ddg_workers']),
         }
@@ -754,73 +766,11 @@ async def search_brave_api(run, query, api_key, num_results=10):
     return results
 
 
-async def search_duckduckgo_api(run, query, num_results=10):
-    """DuckDuckGo Instant Answer API, then the lite web search as fallback.
-
-    The Instant Answer API only returns knowledge-graph style results, which
-    are usually empty for phone numbers; the lite HTML search supplies real
-    web results when that happens.
-    """
-    results = []
-
-    # --- Phase 1: Instant Answer API ---
-    try:
-        url = "https://api.duckduckgo.com/"
-        params = {'q': query, 'format': 'json', 'no_html': 1, 'skip_disambig': 1}
-
-        async with run.gates['ddg_api']:
-            response, was_blocked = await request_with_retry(
-                run.client, 'get', url, params=params, api_mode=True, debug=run.debug
-            )
-
-        if was_blocked:
-            if run.debug:
-                print("    [DEBUG] DuckDuckGo API blocked, trying HTML fallback...")
-        elif response is not None and 200 <= response.status_code < 300:
-            # The API answers with HTTP 202 (not 200) for most queries while
-            # still returning a full JSON body, so accept any 2xx.
-            if run.debug:
-                print(f"    [DEBUG] DuckDuckGo API status: {response.status_code}")
-            data = response.json()
-
-            if data.get('Abstract'):
-                results.append({
-                    'title': data.get('Heading', 'DuckDuckGo Result'),
-                    'url': data.get('AbstractURL', ''),
-                    'snippet': data.get('Abstract', ''),
-                    'source': 'DuckDuckGo',
-                })
-                if run.verbose:
-                    print(f"      [DuckDuckGo] {data.get('Heading', '')[:60]}")
-
-            for topic in data.get('RelatedTopics', [])[:num_results]:
-                if isinstance(topic, dict) and topic.get('Text'):
-                    results.append({
-                        'title': topic.get('Text', '')[:80],
-                        'url': topic.get('FirstURL', ''),
-                        'snippet': topic.get('Text', ''),
-                        'source': 'DuckDuckGo',
-                    })
-                    if run.verbose:
-                        print(f"      [DuckDuckGo] {topic.get('Text', '')[:60]}")
-
-            for item in data.get('Results', [])[:num_results]:
-                results.append({
-                    'title': item.get('Text', ''),
-                    'url': item.get('FirstURL', ''),
-                    'snippet': item.get('Text', ''),
-                    'source': 'DuckDuckGo',
-                })
-
-    except Exception as e:
-        if run.debug:
-            print(f"    [DEBUG] DuckDuckGo API exception: {e}")
-
-    # --- Phase 2: HTML fallback when the API returns few/no results ---
-    if len(results) < 3 and not run.ddg_html_disabled:
-        results.extend(await _search_duckduckgo_html(run, query, num_results))
-
-    return results
+async def search_duckduckgo_html(run, query, num_results=10):
+    """DuckDuckGo lite web search (no key). Only unquoted formats are sent here."""
+    if run.ddg_html_disabled:
+        return []
+    return await _search_duckduckgo_html(run, query, num_results)
 
 
 async def _search_duckduckgo_html(run, query, num_results=10):
@@ -1356,28 +1306,37 @@ def interactive_setup():
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def update_from_repo():
-    """Update telespot from the repository"""
+    """Fast-forward the checkout to its upstream branch (git pull --ff-only)."""
     print(color.header("\nUpdating telespot from repository..."))
 
     try:
         script_dir = os.path.dirname(os.path.abspath(__file__))
         git_dir = os.path.join(script_dir, '.git')
 
-        if os.path.exists(git_dir):
-            result = subprocess.run(
-                ['git', 'pull', 'origin', 'main'],
-                cwd=script_dir,
-                capture_output=True,
-                text=True
-            )
-            if result.returncode == 0:
-                print(color.success("Update successful!"))
-                print(result.stdout)
-                return True
-            print(f"Update failed: {result.stderr}")
+        if not os.path.exists(git_dir):
+            print("Not a git repository. Please run:")
+            print(f"  git clone {REPO_URL}")
             return False
-        print("Not a git repository. Please run:")
-        print(f"  git clone {REPO_URL}")
+
+        upstream = subprocess.run(
+            ['git', 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'],
+            cwd=script_dir, capture_output=True, text=True
+        )
+        if upstream.returncode != 0 or not upstream.stdout.strip():
+            print(color.error("The current branch has no upstream; not updating."))
+            print("Set one with: git branch --set-upstream-to=origin/main")
+            return False
+
+        print(f"Pulling {upstream.stdout.strip()} (fast-forward only)...")
+        result = subprocess.run(
+            ['git', 'pull', '--ff-only'],
+            cwd=script_dir, capture_output=True, text=True
+        )
+        if result.returncode == 0:
+            print(color.success("Update successful!"))
+            print(result.stdout)
+            return True
+        print(f"Update failed: {result.stderr}")
         return False
 
     except Exception as e:
@@ -1398,9 +1357,14 @@ async def search_one_format(run, index, total, fmt, query, keys, include_dehashe
             tasks['Google'] = search_google_api(run, query, keys['google_key'], keys['google_cse'])
         if keys['brave_key']:
             tasks['Brave'] = search_brave_api(run, query, keys['brave_key'])
-        tasks['DuckDuckGo'] = search_duckduckgo_api(run, query)
-        if not run.no_bing:
-            tasks['Bing'] = search_bing_html(run, query)
+        # Scraped engines split the formats: DuckDuckGo challenges quoted
+        # queries from many IPs, so it gets only the unquoted formats; Bing
+        # honours quotes, so it gets the quoted ones.
+        if fmt.startswith('"'):
+            if not run.no_bing:
+                tasks['Bing'] = search_bing_html(run, query)
+        else:
+            tasks['DuckDuckGo'] = search_duckduckgo_html(run, query)
         if include_dehashed and keys['dehashed_key']:
             tasks['Dehashed'] = search_dehashed_api(run, re.sub(r'\D', '', fmt), keys['dehashed_key'])
 
@@ -1605,9 +1569,9 @@ def create_parser():
         prog='telespot',
         description=f'''
 ╔══════════════════════════════════════════════════════════════════╗
-║  telespot v{VERSION} - Phone Number OSINT Tool                     ║
+║  telespot v{VERSION} - Phone Number OSINT Tool                       ║
 ╠══════════════════════════════════════════════════════════════════╣
-║  Parallel search across Google, Brave and DuckDuckGo with        ║
+║  Parallel search across Google, Brave, Bing and DuckDuckGo with  ║
 ║  pattern recognition for names, locations, usernames, emails.    ║
 ╚══════════════════════════════════════════════════════════════════╝
 ''',
@@ -1622,11 +1586,13 @@ EXAMPLES:
   telespot 2155551234 --dehashed         Include breach database
   telespot 2155551234 -v -o results.json Verbose + JSON output
   telespot +442071234567 -c +44          International number
+  telespot 2155551234 -P proxies.txt     Route web search through a proxy list
+  TELESPOT_PROXY=http://user:pass@host:port telespot 2155551234
   telespot --setup                       Configure API keys and default mode
 
 SPEED MODES:
-  fast      all formats at once; DuckDuckGo web search 3-wide
-  balanced  4 formats at once; DuckDuckGo 2-wide with jitter (default)
+  fast      all formats at once; DuckDuckGo/Bing web search 3-wide
+  balanced  4 formats at once; DuckDuckGo/Bing 2-wide with jitter (default)
   safe      one format at a time with adaptive delays (classic telespot)
   Every mode calls all engines concurrently per format. API engines are
   paced by their own limits (Brave free tier: 1 query/second).
@@ -1634,12 +1600,13 @@ SPEED MODES:
 API SETUP:
   Run 'telespot --setup' to configure your API keys.
   At minimum, configure Google or Brave for best results.
-  DuckDuckGo works without an API key.
+  DuckDuckGo and Bing work without an API key.
 
 SEARCH ENGINES:
   • Google Custom Search API (requires API key + CSE ID)
   • Brave Search API (requires subscription token; free tier ~2000/mo)
-  • DuckDuckGo Instant Answers + lite web search (no key required)
+  • Bing web search, quoted formats (no key required; --no-bing to skip)
+  • DuckDuckGo lite web search, unquoted formats (no key required)
   • Dehashed (optional, requires API key)
 
 For more information: https://github.com/thumpersecure/Telespot
@@ -1652,7 +1619,7 @@ For more information: https://github.com/thumpersecure/Telespot
     search.add_argument('-s', '--site', metavar='DOMAIN', help='Limit search to specific site')
     search.add_argument('-c', '--country', metavar='CODE', help='Country code (default: +1)')
     search.add_argument('--dehashed', action='store_true', help='Include Dehashed breach search')
-    search.add_argument('--no-bing', action='store_true', help='Skip the Bing web search')
+    search.add_argument('--no-bing', action='store_true', help='Skip the Bing web search (quoted formats then go to API engines only)')
 
     proxy = parser.add_argument_group('Proxy Options (web search engines only; APIs go direct)')
     proxy.add_argument('-P', '--proxy-file', metavar='FILE',
@@ -1687,7 +1654,7 @@ For more information: https://github.com/thumpersecure/Telespot
     config_grp.add_argument('--api-status', action='store_true', help='Show API status')
 
     maint = parser.add_argument_group('Maintenance')
-    maint.add_argument('--update', action='store_true', help='Update from repository')
+    maint.add_argument('--update', action='store_true', help='Update from repository (git pull --ff-only on the upstream branch)')
     maint.add_argument('--version', action='version', version=f'telespot v{VERSION}')
 
     debug = parser.add_argument_group('Debug')

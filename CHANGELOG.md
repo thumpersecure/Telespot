@@ -1,17 +1,37 @@
 # Changelog
 
-## V6.1.0-ng — telespot-ng (test branch)
+## V6.1.0
 
 - HTTP engine is now `curl_cffi` impersonating Chrome (TLS, HTTP/2 and headers from one real
   browser profile) instead of `httpx` with a random User-Agent. `curl_cffi` replaces `httpx` + `brotli`.
+- New keyless engine: Bing web search (`--no-bing` to skip), with its own rate gate per mode
+  (`bing_workers` / `bing_spacing`).
+- Engine routing for the scraped engines: quoted formats go to Bing (it honours quotes), unquoted
+  formats go to DuckDuckGo (it challenges quoted queries from many IPs). Google CSE, Brave and
+  Dehashed still get every format.
+- DuckDuckGo Instant Answer API call removed; DuckDuckGo is the lite HTML search only. The
+  challenge streak / auto-disable logic is unchanged.
+- Google HTML scraping was tested and left out: google.com/search needs JavaScript and returns no
+  results to plain HTTP clients. Use a Google CSE key.
 - Optional proxy for the scraped engines: `-P/--proxy-file FILE` or `TELESPOT_PROXY` (a proxy URL
-  or a file path), `--validate-proxies`, `--no-proxy`. API engines (Google CSE, Brave, Dehashed,
-  DDG Instant Answer) always connect directly. A challenged proxied request is retried on a new
-  connection, so a rotating residential gateway gives it a new exit IP. Proxy URLs are masked in
-  output and never written to result files.
-- New keyless engine: Bing web search (`--no-bing` to skip). Bing honours the quoted formats.
-- Google HTML scraping was tested and left out: google.com/search now needs JavaScript and
-  returns no results to plain HTTP clients. Use a Google CSE key.
+  or a file path), `--validate-proxies`, `--no-proxy`. API engines always connect directly. A
+  challenged proxied request is retried on a new connection, so a rotating gateway gives it a new
+  exit IP. Proxy URLs are masked in output and never written to result files.
+- Formats: `({area}-{prefix}-{line})` (duplicate of the basic dashed form) and
+  `+1215-555-1234` are replaced by E.164 `+12155551234` and international `+1 215-555-1234`;
+  the quoted international format is now `"+1 215-555-1234"`. Still 10 formats.
+- Dedupe: URLs are compared without `#fragment` and tracking parameters (`utm_*`, `fbclid`,
+  `gclid`, `msockid`); other query parameters are kept.
+- Patterns: name noise is matched as whole phrases ("Contact Us", "Area Code", ...) plus a
+  single-word stoplist; states match on word boundaries, longest first ("Arkansas" no longer
+  counts "Kansas"), and street names ("Pennsylvania Avenue") are not states; DC spellings fold
+  into one location; ZIPs count only directly after a state.
+- `--update` runs `git pull --ff-only` on the current branch's upstream and refuses when there is
+  no upstream.
+- Config file is created with `600` permissions from the start, and re-tightened on every save.
+- Removed unused header-rotation code (`get_random_headers`, `get_api_headers`, `USER_AGENTS`,
+  `REFERERS`, brotli detection) from `telespot_common`.
+- telespot-ng, an experimental Google-only web app for phones: https://thumpersecure.github.io/Telespot/
 
 ## V6.0.0 — one tool, three speeds
 

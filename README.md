@@ -11,10 +11,10 @@
  | __/ _ \ |/ _ \/ __| '_ \ / _ \| __|*
  | ||  __/ |  __/\__ \ |_) | (_) | |_
   \__\___|_|\___||___/ .__/ \___/ \__|
-*                    |_|    *   v6.0.0
+*                    |_|    *   v6.1.0
 ```
 
-[![Typing SVG](https://readme-typing-svg.demolab.com?font=Fira+Code&pause=1000&color=00D9FF&center=true&vCenter=true&width=435&lines=Phone+Number+OSINT+Tool;Search+Google%2C+Brave%2C+DuckDuckGo;Pattern+Analysis+%26+Confidence+Scoring;Find+Names%2C+Locations%2C+Usernames)](https://github.com/thumpersecure/Telespot)
+[![Typing SVG](https://readme-typing-svg.demolab.com?font=Fira+Code&pause=1000&color=00D9FF&center=true&vCenter=true&width=435&lines=Phone+Number+OSINT+Tool;Search+Google%2C+Brave%2C+Bing%2C+DuckDuckGo;Pattern+Analysis+%26+Confidence+Scoring;Find+Names%2C+Locations%2C+Usernames)](https://github.com/thumpersecure/Telespot)
 
 [![Python](https://img.shields.io/badge/Python-3.8+-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)](LICENSE)
@@ -48,7 +48,7 @@ cd Telespot
 python3 -m venv telvenv
 source telvenv/bin/activate
 
-# 3️⃣ Install dependencies (httpx, brotli)
+# 3️⃣ Install dependencies (curl_cffi)
 pip install -r requirements.txt
 
 # 4️⃣ Configure your API keys
@@ -58,14 +58,43 @@ pip install -r requirements.txt
 ./telespot.py 8885551212
 ```
 
-> 💡 **Tip:** No API keys? No problem! DuckDuckGo works without any setup.
-> DuckDuckGo does, however, sometimes answer scripted clients with a bot challenge. A free Google or Brave key gives reliable results.
+> 💡 **Tip:** No API keys? No problem! Bing and DuckDuckGo work without any setup.
+> They do, however, sometimes answer scripted clients with a bot challenge. A free Google or Brave key gives reliable results.
+
+> 📱 **On a phone?** telespot-ng (experimental web app, Google-only, for phones): https://thumpersecure.github.io/Telespot/
 
 ---
 
-## 🆕 What's New in 6.0.0
+## 🆕 What's New in 6.1.0
 
-**One tool.** The sequential `telespot.py` and the parallel `telespotx.py` are merged into a single async engine built on httpx. Every search engine is queried concurrently for each format, several formats are searched at once, and each engine sits behind its own **rate gate** so parallelism never exceeds what that engine tolerates. `telespotx.py` remains as a shim that runs `telespot.py --mode fast`.
+Telespot 6.1.0 is the command-line tool you run on a PC (Linux, macOS, Windows with Python 3.8+).
+
+| Change | Detail |
+|--------|--------|
+| 🌐 **Chrome impersonation** | HTTP now goes through `curl_cffi` impersonating Chrome, so the TLS handshake, HTTP/2 settings and headers match one real browser. `curl_cffi` replaces `httpx` + `brotli`. |
+| 🔎 **Bing web search** | No key needed. Bing honours quotes, so it gets the **quoted** formats. Skip it with `--no-bing`. |
+| 🦆 **DuckDuckGo: unquoted formats only** | DuckDuckGo challenges quoted queries from many IPs, so only the unquoted formats go to its lite web search. The Instant Answer API call is gone (it never returned anything for phone numbers). |
+| 🔵 **Google needs the CSE key** | Google's HTML results page needs JavaScript, so scraping it does not work. Use a Google Custom Search key + CSE ID (`--setup`). Google, Brave and Dehashed still get every format. |
+| 🧦 **Optional proxy** | `-P proxies.txt` (one per line) or `TELESPOT_PROXY=http://user:pass@host:port`, used for the Bing/DuckDuckGo web search only; APIs go direct. `--validate-proxies` drops dead ones, `--no-proxy` ignores both. |
+| 📱 **Updated formats** | The duplicate `(215-555-1234)` and the odd `+1215-555-1234` are replaced by E.164 `+12155551234` and international `+1 215-555-1234` (still 10 formats, see below). |
+| 🐛 **Bug fixes** | Duplicate URLs that differ only by tracking parameters (`utm_*`, `fbclid`, `gclid`, `msockid`) or `#fragment` are merged; name extraction drops phrases like "Contact Us" or "Area Code"; states match whole words ("Arkansas" no longer counts "Kansas", "Pennsylvania Avenue" is not a state); DC spellings count as one location; ZIPs count only right after a state; `--update` uses `git pull --ff-only` on the branch's upstream; the config file is created with `600` permissions. |
+
+**The 10 formats** (for 215-555-1234):
+
+| Basic (4) | Quoted (4) → Bing | Special (2) |
+|---|---|---|
+| `215-555-1234` | `"215-555-1234"` | `+1 215-555-1234` |
+| `2155551234` | `"2155551234"` | `"215.555.1234"` → Bing |
+| `(215) 555-1234` | `"(215) 555-1234"` | |
+| `+12155551234` | `"+1 215-555-1234"` | |
+
+Unquoted formats go to DuckDuckGo; quoted ones to Bing; configured APIs (Google, Brave, Dehashed) get all 10.
+
+---
+
+## In 6.0.0
+
+**One tool.** The sequential `telespot.py` and the parallel `telespotx.py` are merged into a single async engine. Every search engine is queried concurrently for each format, several formats are searched at once, and each engine sits behind its own **rate gate** so parallelism never exceeds what that engine tolerates. `telespotx.py` remains as a shim that runs `telespot.py --mode fast`.
 
 | Change | Detail |
 |--------|--------|
@@ -76,7 +105,7 @@ pip install -r requirements.txt
 | 🧾 **Run metadata** | Mode, elapsed time, rate-limit events and DuckDuckGo challenges are printed and saved with the results. |
 | ⚙️ **Default mode in config** | `--setup` asks for a default mode (`default_mode=` in `~/.telespot_config`). |
 
-The 5.2.0 fixes (DuckDuckGo HTTP 202 handling, brotli, false captcha hits, API error reporting, credential-preserving retries, real counts) are all carried forward. See [CHANGELOG.md](CHANGELOG.md).
+The 5.2.0 fixes (DuckDuckGo HTTP 202 handling, false captcha hits, API error reporting, credential-preserving retries, real counts) are all carried forward. See [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -84,11 +113,11 @@ The 5.2.0 fixes (DuckDuckGo HTTP 202 handling, brotli, false captcha hits, API e
 
 | Feature | Description |
 |---------|-------------|
-| 🔍 **4 Search APIs** | Google, Brave, DuckDuckGo, and Dehashed (optional) |
-| 📱 **10 Phone Formats** | Dashes, digits, parentheses, international, quoted variants |
+| 🔍 **5 Search Engines** | Google, Brave, Bing, DuckDuckGo, and Dehashed (optional) |
+| 📱 **10 Phone Formats** | Dashes, digits, parentheses, E.164, international, quoted variants |
 | ⚡ **Parallel Engine** | All engines per format at once; formats in parallel by mode; per-engine rate gates |
 | 🧠 **Pattern Analysis** | Extracts names, locations, usernames and emails with confidence scoring |
-| 🛡️ **Anti-Detection** | User-agent rotation (13 profiles), adaptive spacing, accurate bot-challenge detection |
+| 🛡️ **Anti-Detection** | curl_cffi Chrome impersonation, optional proxy, adaptive spacing, accurate bot-challenge detection |
 | 🎨 **Output Options** | Verbose, colorful rainbow mode, JSON/TXT export, summary charts |
 | 🌍 **International** | Support for country codes worldwide, in every mode |
 
@@ -96,7 +125,7 @@ The 5.2.0 fixes (DuckDuckGo HTTP 202 handling, brotli, false captcha hits, API e
 
 ## ⚡ Speed Modes
 
-Every mode calls all configured engines concurrently for each format. The modes differ in how many formats are in flight and how DuckDuckGo's web search is paced.
+Every mode calls all configured engines concurrently for each format. The modes differ in how many formats are in flight and how the Bing and DuckDuckGo web searches are paced (each has its own gate).
 
 | Mode | Formats at once | DuckDuckGo web search | Typical time | Use when |
 |------|:---:|---|:---:|---|
@@ -129,6 +158,8 @@ Brave is always paced at one query per second (its free-tier limit), Google and 
 ./telespot.py 8885551212 --dehashed   # 🔓 Include breach database
 ./telespot.py 8885551212 -o out.json  # 💾 Save to JSON
 ./telespot.py +442071234567 -c +44    # 🇬🇧 International number
+./telespot.py 8885551212 -P proxies.txt  # 🧦 Web search through a proxy list
+TELESPOT_PROXY=http://user:pass@host:port ./telespot.py 8885551212
 ```
 
 ### Configuration Commands
@@ -150,6 +181,12 @@ Brave is always paced at one query per second (its free-tier limit), Google and 
    -s, --site       Limit to specific site (e.g., whitepages.com)
    -c, --country    Country code (default: +1)
    --dehashed       Include Dehashed breach database
+   --no-bing        Skip the Bing web search
+
+🧦 PROXY OPTIONS (web search only; APIs go direct)
+   -P, --proxy-file FILE   Proxy list, one per line (http://user:pass@host:port)
+   --validate-proxies      Drop dead proxies before searching
+   --no-proxy              Ignore -P and TELESPOT_PROXY
 
 ⚡ SPEED OPTIONS
    --mode MODE      fast, balanced or safe (default: balanced)
@@ -170,7 +207,7 @@ Brave is always paced at one query per second (its free-tier limit), Google and 
 ⚙️ CONFIGURATION
    --setup          Interactive API key setup wizard
    --api-status     Show current API configuration
-   --update         Update Telespot from GitHub
+   --update         Update Telespot (git pull --ff-only)
    -d, --debug      Enable debug output
 ```
 
@@ -193,6 +230,7 @@ Run the interactive setup wizard:
 | 🔵 **Google Custom Search** | 100 searches/day | [Get Key](https://developers.google.com/custom-search/v1/introduction) |
 | 🟢 **Brave Search** | ~2,000 searches/month, 1 query/second | [Get Key](https://api.search.brave.com/) |
 | 🟠 **DuckDuckGo** | ♾️ Unlimited | No key needed! |
+| 🔷 **Bing** (web search) | ♾️ Unlimited | No key needed! |
 | 🔴 **Dehashed** | Paid | [Sign Up](https://dehashed.com/) |
 
 > 📘 **Need detailed instructions?** See [GUIDE_APIS.md](GUIDE_APIS.md) for step-by-step API setup.
@@ -230,11 +268,11 @@ default_mode=balanced    # fast, balanced or safe
 📞 Searching for: 8885551212
 🌍 Country code: +1
 📊 Using 10 format variations
-Mode: balanced - 4 formats at once; DuckDuckGo web search 2-wide, jittered (default)
+Mode: balanced - 4 formats at once; DuckDuckGo/Bing web search 2-wide, jittered (default)
 
 [2/10] 8885551212           Google 8 · Brave 10 · DuckDuckGo 10  → 28 results (2.3s)
 [1/10] 888-555-1212         Google 9 · Brave 10 · DuckDuckGo 10  → 29 results (3.1s)
-[3/10] (888) 555-1212       Google 7 · Brave 10 · DuckDuckGo 0   → 17 results (3.4s)
+[5/10] "888-555-1212"       Google 7 · Brave 10 · Bing 9         → 26 results (3.4s)
 ...
 
 Total Results: 96 (41 duplicates removed)  in 17.8s, mode=balanced
@@ -271,8 +309,7 @@ Total Results: 96 (41 duplicates removed)  in 17.8s, mode=balanced
 1. Check API status: `./telespot.py --api-status`
 2. Verify API keys are valid (a bad Google key prints Google's own error message)
 3. Try with `--debug` to see API responses
-4. DuckDuckGo Instant Answers only works for well-known topics
-5. Make sure `brotli` is installed (`pip install -r requirements.txt`)
+4. Without keys, results come only from Bing and DuckDuckGo, which may challenge your IP (see below)
 
 </details>
 
@@ -287,6 +324,7 @@ web search for the rest of the run.
 - Re-run with `--safe`, which spaces DuckDuckGo requests out much more
 - Wait a while or switch networks and try again
 - Configure a free Google or Brave key, which are not affected
+- Route the web search through a proxy: `-P proxies.txt` or `TELESPOT_PROXY=http://user:pass@host:port`
 
 </details>
 
@@ -295,7 +333,7 @@ web search for the rest of the run.
 
 - **Google:** 100/day, resets at midnight UTC
 - **Brave:** ~2,000/month, resets monthly; 1 query/second (telespot paces this automatically)
-- **DuckDuckGo:** No limits (but limited result types)
+- **DuckDuckGo / Bing:** No key limits, but both may challenge scripted clients
 
 </details>
 
@@ -305,7 +343,7 @@ web search for the rest of the run.
 - Check your internet connection
 - Use `--debug` to see detailed error messages
 - Some APIs may be temporarily unavailable
-- `telespot requires httpx`: run `pip install -r requirements.txt`
+- `telespot requires curl_cffi`: run `pip install -r requirements.txt`
 
 </details>
 
